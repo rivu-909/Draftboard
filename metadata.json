@@ -1,0 +1,6 @@
+{
+  "name": "Draftboard",
+  "description": "Responsive object-based drawing whiteboard with stylus pressure sensitivity, multi-slide decks, shapes, clipboard paste, and PDF/image export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
