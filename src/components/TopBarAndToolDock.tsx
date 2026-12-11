@@ -10,11 +10,13 @@ import {
   FolderOpen,
   Hand,
   HelpCircle,
+  Home,
   ImagePlus,
   Layers,
   Minus,
   Moon,
   MousePointer2,
+  Paintbrush,
   Pen,
   Redo2,
   Save,
@@ -26,17 +28,21 @@ import {
 import { ThemeMode, ToolType } from '../types/whiteboard';
 import { PWAInstallButton } from './PWAInstallButton';
 
+export type LeftPanelType = 'none' | 'slides' | 'brush';
+
 interface TopBarAndToolDockProps {
   theme: ThemeMode;
   activeTool: ToolType;
-  slidesPanelOpen: boolean;
+  activeLeftPanel: LeftPanelType;
   activeSlideIndex: number;
   slideCount: number;
   canUndo: boolean;
   canRedo: boolean;
   exportIncludeGrid: boolean;
   isExporting: boolean;
+  onReturnToDashboard: () => void;
   onToggleSlidesPanel: () => void;
+  onToggleBrushPanel: () => void;
   onSelectTool: (tool: ToolType) => void;
   onInsertImageClick: () => void;
   onUndo: () => void;
@@ -70,14 +76,16 @@ const TOOL_ITEMS: Array<{
 export const TopBarAndToolDock: React.FC<TopBarAndToolDockProps> = ({
   theme,
   activeTool,
-  slidesPanelOpen,
+  activeLeftPanel,
   activeSlideIndex,
   slideCount,
   canUndo,
   canRedo,
   exportIncludeGrid,
   isExporting,
+  onReturnToDashboard,
   onToggleSlidesPanel,
+  onToggleBrushPanel,
   onSelectTool,
   onInsertImageClick,
   onUndo,
@@ -107,28 +115,52 @@ export const TopBarAndToolDock: React.FC<TopBarAndToolDockProps> = ({
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-3 z-30 px-3 flex items-center justify-between gap-3">
-      {/* Left Cluster: Slides, Brand, Undo/Redo, Save Status */}
+      {/* Left Cluster: Home, Slides, Pen & Brush Settings, Undo/Redo */}
       <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl bg-white/95 dark:bg-[#141417]/95 backdrop-blur-md border border-slate-200/90 dark:border-zinc-800 shadow-sm px-2 py-1.5">
         <button
           type="button"
-          onClick={onToggleSlidesPanel}
-          title="Toggle slide navigator"
-          className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-            slidesPanelOpen
-              ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
-              : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'
-          }`}
+          onClick={onReturnToDashboard}
+          title="Back to Dashboard"
+          aria-label="Back to Dashboard"
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors shrink-0"
         >
-          <Layers className="w-3.5 h-3.5" />
-          <span className="font-mono-tabular">
-            {activeSlideIndex + 1}/{slideCount}
-          </span>
+          <Home className="w-4 h-4" />
         </button>
 
-        <div className="hidden lg:flex items-center gap-2 pl-1 pr-1.5 border-l border-slate-200/80 dark:border-zinc-800">
-          <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-zinc-100 whitespace-nowrap">
-            Draftboard
-          </span>
+        <div className="flex items-center pl-1.5 border-l border-slate-200/80 dark:border-zinc-800">
+          <button
+            type="button"
+            onClick={onToggleSlidesPanel}
+            title="Slides & background settings"
+            aria-pressed={activeLeftPanel === 'slides'}
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              activeLeftPanel === 'slides'
+                ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
+                : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span className="font-mono-tabular">
+              {activeSlideIndex + 1}/{slideCount}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center pl-1.5 border-l border-slate-200/80 dark:border-zinc-800">
+          <button
+            type="button"
+            onClick={onToggleBrushPanel}
+            title="Pen & Brush / tool settings"
+            aria-pressed={activeLeftPanel === 'brush'}
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              activeLeftPanel === 'brush'
+                ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
+                : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Paintbrush className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Pen &amp; Brush</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-0.5 pl-1 border-l border-slate-200/80 dark:border-zinc-800">

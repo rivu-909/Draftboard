@@ -187,7 +187,8 @@ export function exportProjectAsJson(data: WorkspaceProjectData): void {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const dateStamp = new Date().toISOString().slice(0, 10);
-  triggerDownload(url, `draftboard-project-${dateStamp}.json`);
+  const baseName = data.name ? sanitizeFileName(data.name) : `draftboard-project-${dateStamp}`;
+  triggerDownload(url, `${baseName}.json`);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -256,6 +257,10 @@ export function validateImportedProject(raw: unknown): WorkspaceProjectData | nu
 
   return {
     version: typeof obj.version === 'number' ? obj.version : 2,
+    name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined,
+    tags: Array.isArray(obj.tags)
+      ? obj.tags.filter((t): t is string => typeof t === 'string')
+      : undefined,
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
     theme,
     gridStyle: gridSettings.style,

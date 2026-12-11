@@ -1,9 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   ArrowDownToLine,
   ArrowUpToLine,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Hand,
   PenTool,
@@ -26,7 +24,8 @@ import {
 } from '../types/whiteboard';
 
 interface PropertiesPanelProps {
-  slidesPanelOpen: boolean;
+  isOpen: boolean;
+  onClose: () => void;
   theme: ThemeMode;
   activeTool: ToolType;
   selectedObjects: CanvasObject[];
@@ -306,7 +305,8 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
 );
 
 export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
-  slidesPanelOpen,
+  isOpen,
+  onClose,
   theme,
   activeTool,
   selectedObjects,
@@ -327,12 +327,12 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onBringToFront,
   onSendToBack,
 }) => {
-  const [isMinimized, setIsMinimized] = useState(false);
+  if (!isOpen) return null;
 
   const isDefaultInk = (hex: string) =>
     hex.toLowerCase() === DEFAULT_LIGHT_INK || hex.toLowerCase() === DEFAULT_DARK_INK;
 
-  // Determine which contextual panel to show
+  // Determine which contextual panel to show (defaulting to Brush when Pan or empty Select is active)
   const singleSelected = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const hasSelection = selectedObjects.length > 0;
 
@@ -347,8 +347,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     | 'selected-text'
     | 'selected-stroke'
     | 'selected-image'
-    | 'selected-multi'
-    | null = null;
+    | 'selected-multi' = 'brush';
 
   if (activeTool === 'brush') {
     panelMode = 'brush';
@@ -371,9 +370,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     }
   }
 
-  if (!panelMode) return null;
-
-  const panelTitle: Record<NonNullable<typeof panelMode>, string> = {
+  const panelTitle: Record<typeof panelMode, string> = {
     brush: 'Pen & Brush',
     eraser: 'Eraser',
     'shape-tool':
@@ -396,24 +393,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     <aside
       aria-label="Tool properties"
       data-properties-panel="true"
-      className={`fixed top-16 z-20 rounded-xl bg-white/95 dark:bg-[#141417]/95 backdrop-blur-md border border-slate-200/90 dark:border-zinc-800 shadow-lg transition-[left,width] duration-150 ${
-        isMinimized
-          ? 'w-auto px-3 py-2'
-          : 'w-64 max-h-[calc(100vh-8.5rem)] overflow-y-auto studio-scroll p-3.5 space-y-3.5'
-      } ${slidesPanelOpen ? 'left-[15.25rem]' : 'left-3'}`}
+      className="fixed left-3 top-16 z-30 w-64 max-h-[calc(100vh-5rem)] overflow-y-auto studio-scroll rounded-xl bg-white/95 dark:bg-[#141417]/95 backdrop-blur-md border border-slate-200/90 dark:border-zinc-800 shadow-lg p-3.5 space-y-3.5"
     >
-      <div
-        className={`flex items-center justify-between gap-2 ${
-          isMinimized ? '' : 'pb-2 border-b border-slate-100 dark:border-zinc-800/80'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setIsMinimized((prev) => !prev)}
-          title={isMinimized ? 'Expand properties panel' : 'Minimize properties panel'}
-          aria-expanded={!isMinimized}
-          className="flex items-center gap-2 min-w-0 text-left group"
-        >
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-zinc-800/80">
+        <div className="flex items-center gap-2 min-w-0">
           <h2 className="text-xs font-semibold text-slate-900 dark:text-zinc-100 whitespace-nowrap truncate">
             {panelTitle[panelMode]}
           </h2>
@@ -432,21 +415,18 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               }}
             />
           )}
-        </button>
+        </div>
 
         <button
           type="button"
-          onClick={() => setIsMinimized((prev) => !prev)}
-          title={isMinimized ? 'Expand properties panel' : 'Minimize properties panel'}
-          aria-label={isMinimized ? 'Expand properties panel' : 'Minimize properties panel'}
+          onClick={onClose}
+          title="Close tool settings"
+          aria-label="Close tool settings"
           className="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-900 dark:hover:text-zinc-100 transition-colors shrink-0"
         >
-          {isMinimized ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          <X className="w-3.5 h-3.5" />
         </button>
       </div>
-
-      {!isMinimized && (
-        <>
 
       {/* BRUSH PANEL */}
       {panelMode === 'brush' && (
@@ -867,8 +847,6 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
-      )}
-        </>
       )}
     </aside>
   );

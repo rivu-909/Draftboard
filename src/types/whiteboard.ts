@@ -169,8 +169,31 @@ export interface TextSettings {
   opacity: number; // 0–1
 }
 
+export interface ProjectTag {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface WhiteboardProject {
+  id: string;
+  name: string;
+  tags: string[]; // tag IDs
+  slides: Slide[];
+  activeSlideId: string;
+  theme: ThemeMode;
+  gridSettings: GridSettings;
+  snapToGrid: boolean;
+  thumbnail: string; // PNG data URL of Slide 1
+  slideCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WorkspaceProjectData {
   version: number;
+  name?: string;
+  tags?: string[];
   savedAt: string;
   theme: ThemeMode;
   gridStyle: GridStyle; // kept for backward compatibility
@@ -180,6 +203,17 @@ export interface WorkspaceProjectData {
   activeSlideId: string;
   slides: Slide[];
 }
+
+export const TAG_ACCENT_COLORS = [
+  '#2563eb',
+  '#7c3aed',
+  '#db2777',
+  '#dc2626',
+  '#ea580c',
+  '#ca8a04',
+  '#16a34a',
+  '#0891b2',
+];
 
 export type ResizeHandle =
   | 'nw'

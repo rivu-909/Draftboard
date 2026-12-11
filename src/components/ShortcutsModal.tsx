@@ -36,7 +36,8 @@ const SHORTCUT_GROUPS = [
     title: 'Canvas, Slides & File',
     items: [
       { keys: ['Ctrl/⌘', '+ / -'], desc: 'Zoom in / Zoom out' },
-      { keys: ['Ctrl/⌘', '0'], desc: 'Reset / Fit to screen' },
+      { keys: ['Z'], desc: 'Reset zoom to 100% & re-center' },
+      { keys: ['Ctrl/⌘', '0'], desc: 'Fit content to screen' },
       { keys: ['Ctrl/⌘', 'Scroll'], desc: 'Zoom centered on cursor' },
       { keys: ['G'], desc: 'Cycle background grid style' },
       { keys: ['Shift', 'T'], desc: 'Toggle White / Black theme' },

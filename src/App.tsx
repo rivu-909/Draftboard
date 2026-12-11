@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BottomControlBar } from './components/BottomControlBar';
+import { HomeDashboard } from './components/HomeDashboard';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SlideNavigator } from './components/SlideNavigator';
-import { TopBarAndToolDock } from './components/TopBarAndToolDock';
+import { LeftPanelType, TopBarAndToolDock } from './components/TopBarAndToolDock';
 import { WhiteboardCanvas } from './components/WhiteboardCanvas';
 import {
   BrushSettings,
@@ -20,12 +20,14 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   Point,
+  ProjectTag,
   ShapeSettings,
   Slide,
   SlideHistory,
   TextSettings,
   ThemeMode,
   ToolType,
+  WhiteboardProject,
   WorkspaceProjectData,
 } from './types/whiteboard';
 import {
@@ -44,11 +46,19 @@ import {
   screenToWorld,
 } from './utils/geometry';
 import {
+  deleteProject,
+  deleteTagAndUnassign,
+  listProjects,
+  listTags,
+  loadDashboardTheme,
   loadFavoriteColorsFromLocalStorage,
-  loadWorkspace,
+  migrateLegacyWorkspaceIfNeeded,
+  saveDashboardTheme,
   saveFavoriteColorsToLocalStorage,
-  saveWorkspace,
+  saveProject,
+  saveTag,
 } from './utils/storage';
+import { generateSlideThumbnail } from './utils/thumbnail';
 
 const MAX_HISTORY_STEPS = 80;
 const GRID_CYCLE: GridStyle[] = ['blank', 'dots', 'grid', 'ruled'];
@@ -74,6 +84,23 @@ function isInputFocused(target: EventTarget | null): boolean {
 
 export default function App() {
   const [hydrated, setHydrated] = useState(false);
+  const [view, setView] = useState<'dashboard' | 'editor'>('dashboard');
+  const [dashboardTheme, setDashboardTheme] = useState<ThemeMode>(() => loadDashboardTheme());
+
+  // Multi-project & tag catalog
+  const [projects, setProjects] = useState<WhiteboardProject[]>([]);
+  const [tags, setTags] = useState<ProjectTag[]>([]);
+  const [activeTagFilter, setActiveTagFilter] = useState<string>('all');
+
+  // Active editor project metadata
+  const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
+  const [currentProjectName, setCurrentProjectName] = useState<string>('Untitled Board');
+  const [currentProjectTags, setCurrentProjectTags] = useState<string[]>([]);
+  const [currentProjectCreatedAt, setCurrentProjectCreatedAt] = useState<string>(() =>
+    new Date().toISOString()
+  );
+
+  // Active editor board state
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [gridSettings, setGridSettings] = useState<GridSettings>(DEFAULT_GRID_SETTINGS);
   const [snapToGrid, setSnapToGrid] = useState(false);
@@ -88,11 +115,12 @@ export default function App() {
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [isTextEditing, setIsTextEditing] = useState(false);
 
-  const [slidesPanelOpen, setSlidesPanelOpen] = useState(false);
+  const [activeLeftPanel, setActiveLeftPanel] = useState<LeftPanelType>('none');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [exportIncludeGrid, setExportIncludeGrid] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [zoomIndicatorVisible, setZoomIndicatorVisible] = useState(false);
 
   const [brushSettings, setBrushSettings] = useState<BrushSettings>({
     size: 6,
@@ -129,6 +157,8 @@ export default function App() {
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const zoomHideTimerRef = useRef<number | null>(null);
+  const prevZoomTrackRef = useRef<{ slideId: string; zoom: number } | null>(null);
 
   // Internal clipboard state & paste offset tracking
   const internalClipboardRef = useRef<CanvasObject[]>([]);
@@ -138,43 +168,29 @@ export default function App() {
   // Coalesce rapid style slider updates into a single undo entry
   const lastStyleEditRef = useRef<{ slideId: string; idsKey: string; time: number } | null>(null);
 
+  const saveSeqRef = useRef(0);
+  const skipNextAutoSaveRef = useRef(false);
+  const projectDirtyRef = useRef(false);
+
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 2600);
   }, []);
 
-  // Hydrate workspace from IndexedDB / localStorage on mount
+  // Hydrate projects, tags, and migrate any legacy single board on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
       const storedFavs = loadFavoriteColorsFromLocalStorage();
-      const workspace = await loadWorkspace();
+      if (storedFavs) setFavoriteColors(storedFavs);
+
+      await migrateLegacyWorkspaceIfNeeded();
+      const [loadedProjects, loadedTags] = await Promise.all([listProjects(), listTags()]);
       if (cancelled) return;
 
-      if (workspace) {
-        setTheme(workspace.theme);
-        setGridSettings(normalizeGridSettings(workspace.gridSettings, workspace.gridStyle));
-        setSnapToGrid(workspace.snapToGrid);
-        const favs =
-          workspace.favoriteColors.length > 0
-            ? workspace.favoriteColors
-            : storedFavs ?? DEFAULT_FAVORITE_COLORS;
-        setFavoriteColors(favs);
-        setSlides(workspace.slides);
-        const validActive = workspace.slides.some((s) => s.id === workspace.activeSlideId)
-          ? workspace.activeSlideId
-          : workspace.slides[0].id;
-        setActiveSlideId(validActive);
-
-        const ink = workspace.theme === 'dark' ? DEFAULT_DARK_INK : DEFAULT_LIGHT_INK;
-        setBrushSettings((b) => (b.adaptiveColor ? { ...b, color: ink } : b));
-        setShapeSettings((s) => (s.adaptiveStroke ? { ...s, strokeColor: ink } : s));
-        setTextSettings((t) => (t.adaptiveColor ? { ...t, color: ink } : t));
-      } else if (storedFavs) {
-        setFavoriteColors(storedFavs);
-      }
-
+      setProjects(loadedProjects);
+      setTags(loadedTags);
       setHydrated(true);
     })();
     return () => {
@@ -182,19 +198,20 @@ export default function App() {
     };
   }, []);
 
-  // Sync Tailwind dark class & PWA theme-color meta tag
+  // Sync Tailwind dark class & PWA theme-color meta tag for whichever view is active
+  const effectiveTheme: ThemeMode = view === 'editor' ? theme : dashboardTheme;
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'dark') {
+    if (effectiveTheme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#09090b' : '#ffffff');
+      metaTheme.setAttribute('content', effectiveTheme === 'dark' ? '#09090b' : '#ffffff');
     }
-  }, [theme]);
+  }, [effectiveTheme]);
 
   // Active slide helpers
   const activeSlideIndex = useMemo(() => {
@@ -214,30 +231,327 @@ export default function App() {
     [activeSlide.objects, selectedIds]
   );
 
-  // Debounced auto-save to IndexedDB + localStorage fallback
+  // Persist current editor project + refreshed Slide 1 thumbnail
+  const persistCurrentProject = useCallback(async () => {
+    if (!currentProjectId) return;
+    const seq = ++saveSeqRef.current;
+    const firstSlide = slides[0] ?? activeSlide;
+    const thumbnail = await generateSlideThumbnail(firstSlide, theme, gridSettings);
+    const updatedProject: WhiteboardProject = {
+      id: currentProjectId,
+      name: currentProjectName,
+      tags: currentProjectTags,
+      slides,
+      activeSlideId: activeSlide.id,
+      theme,
+      gridSettings,
+      snapToGrid,
+      thumbnail,
+      slideCount: slides.length,
+      createdAt: currentProjectCreatedAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await saveProject(updatedProject);
+    if (seq !== saveSeqRef.current) return;
+
+    projectDirtyRef.current = false;
+    setProjects((prev) => {
+      const rest = prev.filter((p) => p.id !== updatedProject.id);
+      return [updatedProject, ...rest].sort(
+        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      );
+    });
+  }, [
+    currentProjectId,
+    currentProjectName,
+    currentProjectTags,
+    currentProjectCreatedAt,
+    slides,
+    activeSlide,
+    theme,
+    gridSettings,
+    snapToGrid,
+  ]);
+
+  // Debounced auto-save to IndexedDB while editing a project
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || view !== 'editor' || !currentProjectId) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+
+    projectDirtyRef.current = true;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
 
-    saveTimerRef.current = window.setTimeout(async () => {
-      const payload: WorkspaceProjectData = {
-        version: 2,
-        savedAt: new Date().toISOString(),
-        theme,
-        gridStyle: gridSettings.style,
-        gridSettings,
-        snapToGrid,
-        favoriteColors,
-        activeSlideId: activeSlide.id,
-        slides,
-      };
-      await saveWorkspace(payload);
-    }, 380);
+    saveTimerRef.current = window.setTimeout(() => {
+      void persistCurrentProject();
+    }, 400);
 
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [hydrated, slides, activeSlide.id, theme, gridSettings, snapToGrid, favoriteColors]);
+  }, [hydrated, view, currentProjectId, persistCurrentProject]);
+
+  // Dashboard <-> Editor Navigation & Multi-Project CRUD
+  const openProjectInEditor = useCallback((project: WhiteboardProject) => {
+    const projectSlides =
+      project.slides && project.slides.length > 0
+        ? project.slides
+        : [createInitialSlide('Slide 1')];
+    const validActiveSlideId = projectSlides.some((s) => s.id === project.activeSlideId)
+      ? project.activeSlideId
+      : projectSlides[0].id;
+    const projectTheme: ThemeMode = project.theme === 'dark' ? 'dark' : 'light';
+    const ink = projectTheme === 'dark' ? DEFAULT_DARK_INK : DEFAULT_LIGHT_INK;
+
+    skipNextAutoSaveRef.current = true;
+    projectDirtyRef.current = false;
+
+    setCurrentProjectId(project.id);
+    setCurrentProjectName(project.name);
+    setCurrentProjectTags(project.tags);
+    setCurrentProjectCreatedAt(project.createdAt);
+    setTheme(projectTheme);
+    setGridSettings(normalizeGridSettings(project.gridSettings, project.gridSettings?.style));
+    setSnapToGrid(Boolean(project.snapToGrid));
+    setSlides(projectSlides);
+    setActiveSlideId(validActiveSlideId);
+    setHistoryMap({});
+    setSelectedIds([]);
+    setActiveLeftPanel('none');
+    setIsSpacePressed(false);
+    setIsTextEditing(false);
+    setShortcutsOpen(false);
+
+    setBrushSettings((b) => (b.adaptiveColor ? { ...b, color: ink } : b));
+    setShapeSettings((s) => (s.adaptiveStroke ? { ...s, strokeColor: ink } : s));
+    setTextSettings((t) => (t.adaptiveColor ? { ...t, color: ink } : t));
+
+    setView('editor');
+  }, []);
+
+  const handleReturnToDashboard = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (currentProjectId && projectDirtyRef.current) {
+      await persistCurrentProject();
+    }
+    setActiveLeftPanel('none');
+    setIsSpacePressed(false);
+    setIsTextEditing(false);
+    setShortcutsOpen(false);
+    setView('dashboard');
+  }, [currentProjectId, persistCurrentProject]);
+
+  const handleToggleDashboardTheme = useCallback(() => {
+    setDashboardTheme((prev) => {
+      const next: ThemeMode = prev === 'light' ? 'dark' : 'light';
+      saveDashboardTheme(next);
+      return next;
+    });
+  }, []);
+
+  const handleCreateProject = useCallback(
+    async (preAssignedTagId?: string) => {
+      const initialSlide = createInitialSlide('Slide 1');
+      const now = new Date().toISOString();
+      const initialTheme = dashboardTheme;
+      const initialGrid: GridSettings = { ...DEFAULT_GRID_SETTINGS };
+      const thumbnail = await generateSlideThumbnail(initialSlide, initialTheme, initialGrid);
+      const validPreTag =
+        preAssignedTagId && tags.some((t) => t.id === preAssignedTagId)
+          ? [preAssignedTagId]
+          : [];
+
+      const newProject: WhiteboardProject = {
+        id: generateId(),
+        name: 'Untitled Board',
+        tags: validPreTag,
+        slides: [initialSlide],
+        activeSlideId: initialSlide.id,
+        theme: initialTheme,
+        gridSettings: initialGrid,
+        snapToGrid: false,
+        thumbnail,
+        slideCount: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await saveProject(newProject);
+      setProjects((prev) => [newProject, ...prev]);
+      openProjectInEditor(newProject);
+    },
+    [dashboardTheme, tags, openProjectInEditor]
+  );
+
+  const handleRenameProject = useCallback(
+    async (projectId: string, nextName: string) => {
+      const target = projects.find((p) => p.id === projectId);
+      if (!target || target.name === nextName) return;
+      const updated: WhiteboardProject = { ...target, name: nextName };
+      await saveProject(updated);
+      setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+      if (currentProjectId === projectId) {
+        setCurrentProjectName(nextName);
+      }
+    },
+    [projects, currentProjectId]
+  );
+
+  const handleUpdateProjectTags = useCallback(
+    async (projectId: string, nextTagIds: string[]) => {
+      const target = projects.find((p) => p.id === projectId);
+      if (!target) return;
+      const updated: WhiteboardProject = { ...target, tags: nextTagIds };
+      await saveProject(updated);
+      setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+      if (currentProjectId === projectId) {
+        setCurrentProjectTags(nextTagIds);
+      }
+    },
+    [projects, currentProjectId]
+  );
+
+  const handleDuplicateProject = useCallback(
+    async (project: WhiteboardProject) => {
+      const now = new Date().toISOString();
+      const clonedSlides: Slide[] = structuredClone(project.slides).map((slide) => ({
+        ...slide,
+        id: generateId(),
+        objects: slide.objects.map((o) => ({ ...o, id: generateId() })),
+      }));
+      const dup: WhiteboardProject = {
+        ...project,
+        id: generateId(),
+        name: `${project.name} (Copy)`,
+        tags: [...project.tags],
+        slides: clonedSlides,
+        activeSlideId: clonedSlides[0]?.id ?? generateId(),
+        slideCount: clonedSlides.length,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await saveProject(dup);
+      setProjects((prev) => [dup, ...prev]);
+      showToast(`Duplicated "${project.name}"`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteProject = useCallback(
+    async (projectId: string) => {
+      await deleteProject(projectId);
+      setProjects((prev) => prev.filter((p) => p.id !== projectId));
+      if (currentProjectId === projectId) {
+        setCurrentProjectId(null);
+      }
+      showToast('Board deleted');
+    },
+    [currentProjectId, showToast]
+  );
+
+  const handleCreateTag = useCallback(
+    async (name: string, color: string): Promise<ProjectTag | null> => {
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const existing = tags.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
+      if (existing) {
+        showToast(`Tag "${existing.name}" already exists`);
+        return existing;
+      }
+      const tag: ProjectTag = {
+        id: generateId(),
+        name: trimmed,
+        color,
+      };
+      await saveTag(tag);
+      setTags((prev) => [...prev, tag].sort((a, b) => a.name.localeCompare(b.name)));
+      return tag;
+    },
+    [tags, showToast]
+  );
+
+  const handleUpdateTag = useCallback(async (updatedTag: ProjectTag) => {
+    await saveTag(updatedTag);
+    setTags((prev) =>
+      prev
+        .map((t) => (t.id === updatedTag.id ? updatedTag : t))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    );
+  }, []);
+
+  const handleDeleteTag = useCallback(
+    async (tagId: string) => {
+      await deleteTagAndUnassign(tagId);
+      setTags((prev) => prev.filter((t) => t.id !== tagId));
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.tags.includes(tagId) ? { ...p, tags: p.tags.filter((id) => id !== tagId) } : p
+        )
+      );
+      setCurrentProjectTags((prev) => prev.filter((id) => id !== tagId));
+      setActiveTagFilter((prev) => (prev === tagId ? 'all' : prev));
+      showToast('Tag deleted');
+    },
+    [showToast]
+  );
+
+  const handleImportJsonAsNewProject = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const valid = validateImportedProject(parsed);
+        if (!valid) {
+          showToast('Invalid project file format');
+          return;
+        }
+        const now = new Date().toISOString();
+        const strippedFileName = file.name.replace(/\.json$/i, '').trim();
+        const name = valid.name?.trim() || strippedFileName || 'Imported Board';
+        const normalizedGrid = normalizeGridSettings(valid.gridSettings, valid.gridStyle);
+        const thumbnail = await generateSlideThumbnail(valid.slides[0], valid.theme, normalizedGrid);
+
+        const assignedTags =
+          activeTagFilter !== 'all' &&
+          activeTagFilter !== 'untagged' &&
+          tags.some((t) => t.id === activeTagFilter)
+            ? [activeTagFilter]
+            : [];
+
+        const importedProject: WhiteboardProject = {
+          id: generateId(),
+          name,
+          tags: assignedTags,
+          slides: valid.slides,
+          activeSlideId: valid.activeSlideId,
+          theme: valid.theme,
+          gridSettings: normalizedGrid,
+          snapToGrid: valid.snapToGrid,
+          thumbnail,
+          slideCount: valid.slides.length,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        await saveProject(importedProject);
+        if (valid.favoriteColors.length > 0) {
+          setFavoriteColors(valid.favoriteColors);
+          saveFavoriteColorsToLocalStorage(valid.favoriteColors);
+        }
+        setProjects((prev) => [importedProject, ...prev]);
+        showToast(`Imported "${name}"`);
+      } catch {
+        showToast('Could not read project file');
+      }
+    },
+    [activeTagFilter, tags, showToast]
+  );
 
   // Update active slide objects without pushing history (live preview while dragging/erasing)
   const previewSlideObjects = useCallback(
@@ -324,6 +638,30 @@ export default function App() {
     setSelectedIds((ids) => ids.filter((id) => validIds.has(id)));
   }, [activeSlide.id, activeSlide.objects, historyMap]);
 
+  // Show floating zoom pill briefly whenever active slide zoom changes
+  const flashZoomIndicator = useCallback(() => {
+    setZoomIndicatorVisible(true);
+    if (zoomHideTimerRef.current) window.clearTimeout(zoomHideTimerRef.current);
+    zoomHideTimerRef.current = window.setTimeout(() => {
+      setZoomIndicatorVisible(false);
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    const prev = prevZoomTrackRef.current;
+    const currZoom = activeSlide.camera.zoom;
+    if (prev && prev.slideId === activeSlide.id && Math.abs(prev.zoom - currZoom) > 0.001) {
+      flashZoomIndicator();
+    }
+    prevZoomTrackRef.current = { slideId: activeSlide.id, zoom: currZoom };
+  }, [activeSlide.id, activeSlide.camera.zoom, flashZoomIndicator]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomHideTimerRef.current) window.clearTimeout(zoomHideTimerRef.current);
+    };
+  }, []);
+
   // Camera updates per slide
   const handleCameraChange = useCallback(
     (nextCamera: Camera) => {
@@ -352,23 +690,29 @@ export default function App() {
     [activeSlide.camera, handleCameraChange]
   );
 
-  const handleResetZoom = useCallback(() => {
+  const handleResetZoomAndCenter = useCallback(() => {
     const { width, height } = viewportSizeRef.current;
-    const cam = activeSlide.camera;
-    const worldX = (width / 2 - cam.x) / cam.zoom;
-    const worldY = (height / 2 - cam.y) / cam.zoom;
-    handleCameraChange({
-      zoom: 1,
-      x: width / 2 - worldX,
-      y: height / 2 - worldY,
-    });
-  }, [activeSlide.camera, handleCameraChange]);
+    const bounds = getCombinedBounds(activeSlide.objects);
+    if (!bounds) {
+      handleCameraChange({ x: 0, y: 0, zoom: 1 });
+    } else {
+      const contentCx = bounds.x + bounds.width / 2;
+      const contentCy = bounds.y + bounds.height / 2;
+      handleCameraChange({
+        zoom: 1,
+        x: width / 2 - contentCx,
+        y: height / 2 - contentCy,
+      });
+    }
+    flashZoomIndicator();
+  }, [activeSlide.objects, handleCameraChange, flashZoomIndicator]);
 
   const handleFitToScreen = useCallback(() => {
     const { width, height } = viewportSizeRef.current;
     const bounds = getCombinedBounds(activeSlide.objects);
     if (!bounds) {
       handleCameraChange({ x: 0, y: 0, zoom: 1 });
+      flashZoomIndicator();
       return;
     }
     const pad = 96;
@@ -385,7 +729,8 @@ export default function App() {
       x: width / 2 - contentCx * fitZoom,
       y: height / 2 - contentCy * fitZoom,
     });
-  }, [activeSlide.objects, handleCameraChange]);
+    flashZoomIndicator();
+  }, [activeSlide.objects, handleCameraChange, flashZoomIndicator]);
 
   // Theme toggle with automatic adaptive ink switching
   const handleToggleTheme = useCallback(() => {
@@ -630,6 +975,7 @@ export default function App() {
   // Global clipboard paste handler (images, copied canvas objects, or plain text)
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
+      if (view !== 'editor') return;
       if (isInputFocused(e.target) || isInputFocused(document.activeElement) || isTextEditing) {
         return;
       }
@@ -691,6 +1037,7 @@ export default function App() {
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
   }, [
+    view,
     isTextEditing,
     activeSlide.camera,
     activeSlide.objects,
@@ -788,6 +1135,8 @@ export default function App() {
   const handleSaveProjectJson = useCallback(() => {
     const data: WorkspaceProjectData = {
       version: 2,
+      name: currentProjectName,
+      tags: currentProjectTags,
       savedAt: new Date().toISOString(),
       theme,
       gridStyle: gridSettings.style,
@@ -799,7 +1148,17 @@ export default function App() {
     };
     exportProjectAsJson(data);
     showToast('Project exported as .json');
-  }, [theme, gridSettings, snapToGrid, favoriteColors, activeSlide.id, slides, showToast]);
+  }, [
+    currentProjectName,
+    currentProjectTags,
+    theme,
+    gridSettings,
+    snapToGrid,
+    favoriteColors,
+    activeSlide.id,
+    slides,
+    showToast,
+  ]);
 
   const handleLoadProjectFile = useCallback(
     async (file: File) => {
@@ -893,9 +1252,10 @@ export default function App() {
     }
   }, [slides, theme, gridSettings, exportIncludeGrid, showToast]);
 
-  // Comprehensive Keyboard Shortcuts (strictly disabled whenever any input/textarea is focused)
+  // Comprehensive Keyboard Shortcuts (strictly active only in editor & disabled while typing)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (view !== 'editor') return;
       const typing =
         isInputFocused(e.target) || isInputFocused(document.activeElement) || isTextEditing;
       const mod = e.metaKey || e.ctrlKey;
@@ -1039,6 +1399,10 @@ export default function App() {
         case 't':
           setActiveTool('text');
           break;
+        case 'z':
+          e.preventDefault();
+          handleResetZoomAndCenter();
+          break;
         case 'g': {
           setGridSettings((prev) => {
             const idx = GRID_CYCLE.indexOf(prev.style);
@@ -1084,6 +1448,7 @@ export default function App() {
       window.removeEventListener('blur', handleWindowBlur);
     };
   }, [
+    view,
     isTextEditing,
     activeTool,
     selectedIds,
@@ -1094,6 +1459,7 @@ export default function App() {
     handleDuplicateSelected,
     handleDeleteSelected,
     handleSaveProjectJson,
+    handleResetZoomAndCenter,
     handleFitToScreen,
     handleToggleTheme,
     zoomAtViewportCenter,
@@ -1106,144 +1472,176 @@ export default function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-white dark:bg-[#09090b] text-slate-900 dark:text-zinc-100">
-      {/* Hidden file pickers for Image Insertion and Project JSON Import */}
-      <input
-        ref={imageInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const files = e.target.files ? Array.from(e.target.files) : [];
-          if (files.length > 0) void insertImageFiles(files);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={jsonInputRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void handleLoadProjectFile(file);
-          e.target.value = '';
-        }}
-      />
+      {view === 'dashboard' ? (
+        <HomeDashboard
+          projects={projects}
+          tags={tags}
+          activeTagFilter={activeTagFilter}
+          theme={dashboardTheme}
+          onSelectTagFilter={setActiveTagFilter}
+          onToggleTheme={handleToggleDashboardTheme}
+          onCreateProject={(preTagId) => void handleCreateProject(preTagId)}
+          onOpenProject={openProjectInEditor}
+          onImportProjectJson={(file) => void handleImportJsonAsNewProject(file)}
+          onRenameProject={(id, name) => void handleRenameProject(id, name)}
+          onUpdateProjectTags={(id, tagIds) => void handleUpdateProjectTags(id, tagIds)}
+          onDuplicateProject={(project) => void handleDuplicateProject(project)}
+          onDeleteProject={(id) => void handleDeleteProject(id)}
+          onCreateTag={handleCreateTag}
+          onUpdateTag={(tag) => void handleUpdateTag(tag)}
+          onDeleteTag={(tagId) => void handleDeleteTag(tagId)}
+        />
+      ) : (
+        <>
+          {/* Hidden file pickers for Image Insertion and Project JSON Import */}
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = e.target.files ? Array.from(e.target.files) : [];
+              if (files.length > 0) void insertImageFiles(files);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleLoadProjectFile(file);
+              e.target.value = '';
+            }}
+          />
 
-      {/* Full-Screen Interactive Canvas */}
-      <WhiteboardCanvas
-        objects={activeSlide.objects}
-        camera={activeSlide.camera}
-        theme={theme}
-        gridSettings={gridSettings}
-        snapToGrid={snapToGrid}
-        activeTool={activeTool}
-        isSpacePressed={isSpacePressed}
-        selectedIds={selectedIds}
-        brushSettings={brushSettings}
-        eraserSettings={eraserSettings}
-        shapeSettings={shapeSettings}
-        textSettings={textSettings}
-        onCameraChange={handleCameraChange}
-        onSelectIds={setSelectedIds}
-        onObjectsPreview={previewSlideObjects}
-        onObjectsCommit={commitSlideObjects}
-        onDropImageFiles={(files, worldCenter) => void insertImageFiles(files, worldCenter)}
-        onViewportSizeChange={handleViewportSizeChange}
-        onNotify={showToast}
-        onTextEditingChange={setIsTextEditing}
-      />
+          {/* Full-Screen Interactive Canvas */}
+          <WhiteboardCanvas
+            objects={activeSlide.objects}
+            camera={activeSlide.camera}
+            theme={theme}
+            gridSettings={gridSettings}
+            snapToGrid={snapToGrid}
+            activeTool={activeTool}
+            isSpacePressed={isSpacePressed}
+            selectedIds={selectedIds}
+            brushSettings={brushSettings}
+            eraserSettings={eraserSettings}
+            shapeSettings={shapeSettings}
+            textSettings={textSettings}
+            onCameraChange={handleCameraChange}
+            onSelectIds={setSelectedIds}
+            onObjectsPreview={previewSlideObjects}
+            onObjectsCommit={commitSlideObjects}
+            onDropImageFiles={(files, worldCenter) => void insertImageFiles(files, worldCenter)}
+            onViewportSizeChange={handleViewportSizeChange}
+            onNotify={showToast}
+            onTextEditingChange={setIsTextEditing}
+          />
 
-      {/* Top Bar & Floating Tool Dock */}
-      <TopBarAndToolDock
-        theme={theme}
-        activeTool={activeTool}
-        slidesPanelOpen={slidesPanelOpen}
-        activeSlideIndex={activeSlideIndex}
-        slideCount={slides.length}
-        canUndo={activeHistory.past.length > 0}
-        canRedo={activeHistory.future.length > 0}
-        exportIncludeGrid={exportIncludeGrid}
-        isExporting={isExporting}
-        onToggleSlidesPanel={() => setSlidesPanelOpen((o) => !o)}
-        onSelectTool={(tool) => {
-          setActiveTool(tool);
-          if (tool !== 'select') setSelectedIds([]);
-        }}
-        onInsertImageClick={() => imageInputRef.current?.click()}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        onToggleTheme={handleToggleTheme}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onSaveProjectJson={handleSaveProjectJson}
-        onLoadProjectJsonClick={() => jsonInputRef.current?.click()}
-        onToggleExportIncludeGrid={() => setExportIncludeGrid((v) => !v)}
-        onExportPng={() => void handleExportPng()}
-        onExportJpeg={() => void handleExportJpeg()}
-        onExportPdf={() => void handleExportPdf()}
-      />
+          {/* Top Bar & Floating Tool Dock */}
+          <TopBarAndToolDock
+            theme={theme}
+            activeTool={activeTool}
+            activeLeftPanel={activeLeftPanel}
+            activeSlideIndex={activeSlideIndex}
+            slideCount={slides.length}
+            canUndo={activeHistory.past.length > 0}
+            canRedo={activeHistory.future.length > 0}
+            exportIncludeGrid={exportIncludeGrid}
+            isExporting={isExporting}
+            onReturnToDashboard={() => void handleReturnToDashboard()}
+            onToggleSlidesPanel={() =>
+              setActiveLeftPanel((prev) => (prev === 'slides' ? 'none' : 'slides'))
+            }
+            onToggleBrushPanel={() =>
+              setActiveLeftPanel((prev) => (prev === 'brush' ? 'none' : 'brush'))
+            }
+            onSelectTool={(tool) => {
+              setActiveTool(tool);
+              if (tool !== 'select') setSelectedIds([]);
+            }}
+            onInsertImageClick={() => imageInputRef.current?.click()}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onToggleTheme={handleToggleTheme}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onSaveProjectJson={handleSaveProjectJson}
+            onLoadProjectJsonClick={() => jsonInputRef.current?.click()}
+            onToggleExportIncludeGrid={() => setExportIncludeGrid((v) => !v)}
+            onExportPng={() => void handleExportPng()}
+            onExportJpeg={() => void handleExportJpeg()}
+            onExportPdf={() => void handleExportPdf()}
+          />
 
-      {/* Collapsible Multi-Slide Navigator */}
-      <SlideNavigator
-        isOpen={slidesPanelOpen}
-        slides={slides}
-        activeSlideId={activeSlide.id}
-        theme={theme}
-        gridSettings={gridSettings}
-        onClose={() => setSlidesPanelOpen(false)}
-        onSelectSlide={handleSelectSlide}
-        onAddSlide={handleAddSlide}
-        onDuplicateSlide={handleDuplicateSlide}
-        onDeleteSlide={handleDeleteSlide}
-        onReorderSlides={handleReorderSlides}
-        onRenameSlide={handleRenameSlide}
-      />
+          {/* Collapsible Multi-Slide Navigator with Background & Grid Footer */}
+          <SlideNavigator
+            isOpen={activeLeftPanel === 'slides'}
+            slides={slides}
+            activeSlideId={activeSlide.id}
+            theme={theme}
+            gridSettings={gridSettings}
+            snapToGrid={snapToGrid}
+            onClose={() => setActiveLeftPanel('none')}
+            onSelectSlide={handleSelectSlide}
+            onAddSlide={handleAddSlide}
+            onDuplicateSlide={handleDuplicateSlide}
+            onDeleteSlide={handleDeleteSlide}
+            onReorderSlides={handleReorderSlides}
+            onRenameSlide={handleRenameSlide}
+            onGridSettingsChange={handleGridSettingsChange}
+            onResetGridSettings={handleResetGridSettings}
+            onToggleSnapToGrid={() => setSnapToGrid((s) => !s)}
+          />
 
-      {/* Context-Sensitive Properties Panel */}
-      <PropertiesPanel
-        slidesPanelOpen={slidesPanelOpen}
-        theme={theme}
-        activeTool={activeTool}
-        selectedObjects={selectedObjects}
-        brushSettings={brushSettings}
-        eraserSettings={eraserSettings}
-        shapeSettings={shapeSettings}
-        textSettings={textSettings}
-        favoriteColors={favoriteColors}
-        onBrushChange={(patch) => setBrushSettings((b) => ({ ...b, ...patch }))}
-        onEraserChange={(patch) => setEraserSettings((s) => ({ ...s, ...patch }))}
-        onShapeChange={(patch) => setShapeSettings((s) => ({ ...s, ...patch }))}
-        onTextChange={handleTextSettingsChange}
-        onUpdateSelected={handleUpdateSelected}
-        onAddFavoriteColor={handleAddFavoriteColor}
-        onRemoveFavoriteColor={handleRemoveFavoriteColor}
-        onDuplicateSelected={handleDuplicateSelected}
-        onDeleteSelected={handleDeleteSelected}
-        onBringToFront={handleBringToFront}
-        onSendToBack={handleSendToBack}
-      />
+          {/* Context-Sensitive Pen & Brush / Tool Properties Panel (mutually exclusive with Slides) */}
+          <PropertiesPanel
+            isOpen={activeLeftPanel === 'brush'}
+            onClose={() => setActiveLeftPanel('none')}
+            theme={theme}
+            activeTool={activeTool}
+            selectedObjects={selectedObjects}
+            brushSettings={brushSettings}
+            eraserSettings={eraserSettings}
+            shapeSettings={shapeSettings}
+            textSettings={textSettings}
+            favoriteColors={favoriteColors}
+            onBrushChange={(patch) => setBrushSettings((b) => ({ ...b, ...patch }))}
+            onEraserChange={(patch) => setEraserSettings((s) => ({ ...s, ...patch }))}
+            onShapeChange={(patch) => setShapeSettings((s) => ({ ...s, ...patch }))}
+            onTextChange={handleTextSettingsChange}
+            onUpdateSelected={handleUpdateSelected}
+            onAddFavoriteColor={handleAddFavoriteColor}
+            onRemoveFavoriteColor={handleRemoveFavoriteColor}
+            onDuplicateSelected={handleDuplicateSelected}
+            onDeleteSelected={handleDeleteSelected}
+            onBringToFront={handleBringToFront}
+            onSendToBack={handleSendToBack}
+          />
 
-      {/* Bottom-Left Zoom & Customizable Grid Controls */}
-      <BottomControlBar
-        zoom={activeSlide.camera.zoom}
-        theme={theme}
-        gridSettings={gridSettings}
-        snapToGrid={snapToGrid}
-        onZoomIn={() => zoomAtViewportCenter(1.25)}
-        onZoomOut={() => zoomAtViewportCenter(1 / 1.25)}
-        onResetZoom={handleResetZoom}
-        onFitToScreen={handleFitToScreen}
-        onGridSettingsChange={handleGridSettingsChange}
-        onResetGridSettings={handleResetGridSettings}
-        onToggleSnapToGrid={() => setSnapToGrid((s) => !s)}
-      />
+          {/* Auto-Hiding Zoom Indicator Pill (visible only while actively zooming) */}
+          <div
+            aria-live="polite"
+            className={`pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-40 rounded-full bg-slate-900/90 dark:bg-zinc-100/95 text-white dark:text-zinc-900 px-3 py-1 text-xs font-mono-tabular font-medium shadow-md transition-opacity duration-200 ${
+              zoomIndicatorVisible ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            {Math.round(activeSlide.camera.zoom * 100)}%
+          </div>
 
-      {/* Subtle Bottom-Right Active Mode Hint */}
-      {(brushSettings.palmRejection || isSpacePressed) && (
-        <div className="pointer-events-none fixed right-3 bottom-3 z-20 rounded-lg bg-white/95 dark:bg-[#141417]/95 backdrop-blur-md border border-slate-200/90 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-zinc-300 shadow-sm">
-          {isSpacePressed ? 'Pan mode (Space)' : 'Pen-Only / Palm Rejection active'}
-        </div>
+          {/* Subtle Bottom-Right Active Mode Hint */}
+          {(brushSettings.palmRejection || isSpacePressed) && (
+            <div className="pointer-events-none fixed right-3 bottom-3 z-20 rounded-lg bg-white/95 dark:bg-[#141417]/95 backdrop-blur-md border border-slate-200/90 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-zinc-300 shadow-sm">
+              {isSpacePressed ? 'Pan mode (Space)' : 'Pen-Only / Palm Rejection active'}
+            </div>
+          )}
+
+          {/* Keyboard Shortcuts Reference Modal */}
+          <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        </>
       )}
 
       {/* Offline Connectivity Indicator */}
@@ -1254,14 +1652,11 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-lg bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3.5 py-2 text-xs font-medium shadow-lg"
+          className="pointer-events-none fixed bottom-12 left-1/2 -translate-x-1/2 z-50 rounded-lg bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3.5 py-2 text-xs font-medium shadow-lg"
         >
           {toastMessage}
         </div>
       )}
-
-      {/* Keyboard Shortcuts Reference Modal */}
-      <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

@@ -84,3 +84,13 @@ input[type='range'].studio-slider::-moz-range-thumb {
 .dark .studio-scroll::-webkit-scrollbar-thumb {
   background: rgba(113, 113, 122, 0.4);
 }
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
