@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   AlignJustify,
   ChevronDown,
@@ -42,7 +42,7 @@ interface SlideThumbnailProps {
   gridSettings: GridSettings;
 }
 
-const SlideThumbnail: React.FC<SlideThumbnailProps> = ({ slide, theme, gridSettings }) => {
+const SlideThumbnail: React.FC<SlideThumbnailProps> = memo(({ slide, theme, gridSettings }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -91,7 +91,7 @@ const SlideThumbnail: React.FC<SlideThumbnailProps> = ({ slide, theme, gridSetti
       className="w-full aspect-video block rounded-md border border-slate-200/80 dark:border-zinc-800"
     />
   );
-};
+});
 
 interface SlideNavigatorProps {
   isOpen: boolean;
@@ -112,7 +112,7 @@ interface SlideNavigatorProps {
   onToggleSnapToGrid: () => void;
 }
 
-export const SlideNavigator: React.FC<SlideNavigatorProps> = ({
+export const SlideNavigator: React.FC<SlideNavigatorProps> = memo(({
   isOpen,
   slides,
   activeSlideId,
@@ -640,4 +640,4 @@ export const SlideNavigator: React.FC<SlideNavigatorProps> = ({
       </div>
     </aside>
   );
-};
+});

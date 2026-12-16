@@ -4,10 +4,13 @@ import {
   CanvasObject,
   DEFAULT_DARK_INK,
   DEFAULT_LIGHT_INK,
+  EraserMode,
   GRID_UNIT,
   LineObject,
   Point,
   ResizeHandle,
+  StrokeBounds,
+  StrokeObject,
   StrokePoint,
   TEXT_FONT_FAMILY,
   TEXT_LINE_HEIGHT_RATIO,
@@ -115,28 +118,79 @@ export function measureTextDimensions(
   };
 }
 
+export function getStrokeEffectiveHalfWidth(stroke: StrokeObject): number {
+  const style = stroke.brushStyle ?? 'pen';
+  const base = Math.max(1, stroke.size) / 2;
+  switch (style) {
+    case 'calligraphy':
+      return base * 1.25;
+    case 'highlighter':
+      return base * 1.25;
+    case 'airbrush':
+      return base * 1.65;
+    case 'pencil':
+      return base * 1.05;
+    case 'pen':
+    default:
+      return base;
+  }
+}
+
+export function computeStrokeBounds(
+  points: StrokePoint[],
+  size: number,
+  brushStyle?: StrokeObject['brushStyle']
+): StrokeBounds {
+  if (points.length === 0) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  const pad = getStrokeEffectiveHalfWidth({ size, brushStyle } as StrokeObject);
+  return {
+    minX: minX - pad,
+    minY: minY - pad,
+    maxX: maxX + pad,
+    maxY: maxY + pad,
+  };
+}
+
+export function withStrokeBounds(stroke: StrokeObject): StrokeObject {
+  return {
+    ...stroke,
+    bounds: computeStrokeBounds(stroke.points, stroke.size, stroke.brushStyle),
+  };
+}
+
 export function getObjectBounds(obj: CanvasObject): Bounds {
   switch (obj.type) {
     case 'stroke': {
       if (obj.points.length === 0) {
         return { x: 0, y: 0, width: 0, height: 0 };
       }
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const pt of obj.points) {
-        if (pt.x < minX) minX = pt.x;
-        if (pt.y < minY) minY = pt.y;
-        if (pt.x > maxX) maxX = pt.x;
-        if (pt.y > maxY) maxY = pt.y;
+      if (obj.bounds) {
+        return {
+          x: obj.bounds.minX,
+          y: obj.bounds.minY,
+          width: Math.max(4, obj.bounds.maxX - obj.bounds.minX),
+          height: Math.max(4, obj.bounds.maxY - obj.bounds.minY),
+        };
       }
-      const pad = obj.size / 2;
+      const computed = computeStrokeBounds(obj.points, obj.size, obj.brushStyle);
       return {
-        x: minX - pad,
-        y: minY - pad,
-        width: Math.max(4, maxX - minX + obj.size),
-        height: Math.max(4, maxY - minY + obj.size),
+        x: computed.minX,
+        y: computed.minY,
+        width: Math.max(4, computed.maxX - computed.minX),
+        height: Math.max(4, computed.maxY - computed.minY),
       };
     }
     case 'rect':
@@ -227,7 +281,7 @@ export function hitTestObject(obj: CanvasObject, worldPoint: Point, zoom: number
       ) {
         return false;
       }
-      const threshold = Math.max(obj.size / 2, 4) + hitMargin;
+      const threshold = Math.max(getStrokeEffectiveHalfWidth(obj), 4) + hitMargin;
       if (obj.points.length === 1) {
         return Math.hypot(worldPoint.x - obj.points[0].x, worldPoint.y - obj.points[0].y) <= threshold;
       }
@@ -312,11 +366,22 @@ export function hitTestObject(obj: CanvasObject, worldPoint: Point, zoom: number
 
 export function translateObject(obj: CanvasObject, dx: number, dy: number): CanvasObject {
   switch (obj.type) {
-    case 'stroke':
+    case 'stroke': {
+      const nextPoints = obj.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
+      const nextBounds: StrokeBounds = obj.bounds
+        ? {
+            minX: obj.bounds.minX + dx,
+            minY: obj.bounds.minY + dy,
+            maxX: obj.bounds.maxX + dx,
+            maxY: obj.bounds.maxY + dy,
+          }
+        : computeStrokeBounds(nextPoints, obj.size, obj.brushStyle);
       return {
         ...obj,
-        points: obj.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
+        points: nextPoints,
+        bounds: nextBounds,
       };
+    }
     case 'line':
       return {
         ...obj,
@@ -363,7 +428,7 @@ export function resizeObjectToBounds(
       const newInnerW = Math.max(1, newObjW - original.size);
       const newInnerH = Math.max(1, newObjH - original.size);
 
-      return {
+      return withStrokeBounds({
         ...original,
         points: original.points.map((p) => ({
           ...p,
@@ -376,7 +441,7 @@ export function resizeObjectToBounds(
               ? newObjY + newObjH / 2
               : newObjY + pad + ((p.y - (origBounds.y + pad)) / innerH) * newInnerH,
         })),
-      };
+      });
     }
     case 'rect':
     case 'ellipse':
@@ -477,20 +542,253 @@ export function getCursorForHandle(handle: ResizeHandle | null): string {
   }
 }
 
+function cross2D(o: Point, a: Point, b: Point): number {
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+function onSegment(p: Point, a: Point, b: Point): boolean {
+  return (
+    p.x >= Math.min(a.x, b.x) - 1e-6 &&
+    p.x <= Math.max(a.x, b.x) + 1e-6 &&
+    p.y >= Math.min(a.y, b.y) - 1e-6 &&
+    p.y <= Math.max(a.y, b.y) + 1e-6
+  );
+}
+
+function segmentsCross(a1: Point, a2: Point, b1: Point, b2: Point): boolean {
+  const d1 = cross2D(b1, b2, a1);
+  const d2 = cross2D(b1, b2, a2);
+  const d3 = cross2D(a1, a2, b1);
+  const d4 = cross2D(a1, a2, b2);
+
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+  if (Math.abs(d1) < 1e-6 && onSegment(a1, b1, b2)) return true;
+  if (Math.abs(d2) < 1e-6 && onSegment(a2, b1, b2)) return true;
+  if (Math.abs(d3) < 1e-6 && onSegment(b1, a1, a2)) return true;
+  if (Math.abs(d4) < 1e-6 && onSegment(b2, a1, a2)) return true;
+  return false;
+}
+
+export function segmentToSegmentDistance(a1: Point, a2: Point, b1: Point, b2: Point): number {
+  if (segmentsCross(a1, a2, b1, b2)) return 0;
+  return Math.min(
+    distanceToSegment(a1, b1, b2),
+    distanceToSegment(a2, b1, b2),
+    distanceToSegment(b1, a1, a2),
+    distanceToSegment(b2, a1, a2)
+  );
+}
+
+function segmentIntersectsRectEdges(
+  p1: Point,
+  p2: Point,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  threshold: number
+): boolean {
+  const tl = { x, y };
+  const tr = { x: x + w, y };
+  const br = { x: x + w, y: y + h };
+  const bl = { x, y: y + h };
+  return (
+    segmentToSegmentDistance(p1, p2, tl, tr) <= threshold ||
+    segmentToSegmentDistance(p1, p2, tr, br) <= threshold ||
+    segmentToSegmentDistance(p1, p2, br, bl) <= threshold ||
+    segmentToSegmentDistance(p1, p2, bl, tl) <= threshold
+  );
+}
+
+export function segmentIntersectsObject(
+  obj: CanvasObject,
+  p1: Point,
+  p2: Point,
+  eraserRadius: number
+): boolean {
+  const segMinX = Math.min(p1.x, p2.x) - eraserRadius;
+  const segMaxX = Math.max(p1.x, p2.x) + eraserRadius;
+  const segMinY = Math.min(p1.y, p2.y) - eraserRadius;
+  const segMaxY = Math.max(p1.y, p2.y) + eraserRadius;
+
+  switch (obj.type) {
+    case 'stroke': {
+      const b = getObjectBounds(obj);
+      if (b.x > segMaxX || b.x + b.width < segMinX || b.y > segMaxY || b.y + b.height < segMinY) {
+        return false;
+      }
+      const strokeHalfW = getStrokeEffectiveHalfWidth(obj);
+      const threshold = eraserRadius + Math.max(strokeHalfW, 2);
+      const pts = obj.points;
+      if (pts.length === 0) return false;
+      if (pts.length === 1) {
+        return distanceToSegment(pts[0], p1, p2) <= threshold;
+      }
+      for (let i = 1; i < pts.length; i++) {
+        if (segmentToSegmentDistance(p1, p2, pts[i - 1], pts[i]) <= threshold) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    case 'line': {
+      const pad = eraserRadius + Math.max(obj.strokeWidth / 2, 2);
+      return (
+        segmentToSegmentDistance(
+          p1,
+          p2,
+          { x: obj.x1, y: obj.y1 },
+          { x: obj.x2, y: obj.y2 }
+        ) <= pad
+      );
+    }
+
+    case 'rect': {
+      const b = getObjectBounds(obj);
+      const pad = eraserRadius + obj.strokeWidth / 2;
+      if (
+        b.x - pad > segMaxX ||
+        b.x + b.width + pad < segMinX ||
+        b.y - pad > segMaxY ||
+        b.y + b.height + pad < segMinY
+      ) {
+        return false;
+      }
+      const isFilled = Boolean(obj.fillColor && obj.fillColor !== 'transparent');
+      if (isFilled) {
+        const p1In =
+          p1.x >= b.x - pad &&
+          p1.x <= b.x + b.width + pad &&
+          p1.y >= b.y - pad &&
+          p1.y <= b.y + b.height + pad;
+        const p2In =
+          p2.x >= b.x - pad &&
+          p2.x <= b.x + b.width + pad &&
+          p2.y >= b.y - pad &&
+          p2.y <= b.y + b.height + pad;
+        if (p1In || p2In) return true;
+        return segmentIntersectsRectEdges(p1, p2, b.x, b.y, b.width, b.height, pad);
+      }
+      return segmentIntersectsRectEdges(p1, p2, b.x, b.y, b.width, b.height, pad);
+    }
+
+    case 'ellipse': {
+      const b = getObjectBounds(obj);
+      const pad = eraserRadius + obj.strokeWidth / 2;
+      if (
+        b.x - pad > segMaxX ||
+        b.x + b.width + pad < segMinX ||
+        b.y - pad > segMaxY ||
+        b.y + b.height + pad < segMinY
+      ) {
+        return false;
+      }
+
+      const cx = b.x + b.width / 2;
+      const cy = b.y + b.height / 2;
+      const rx = Math.max(1, b.width / 2);
+      const ry = Math.max(1, b.height / 2);
+      const isFilled = Boolean(obj.fillColor && obj.fillColor !== 'transparent');
+
+      const testEllipsePoint = (pt: Point): { inOuter: boolean; inInner: boolean } => {
+        const normOuter =
+          ((pt.x - cx) ** 2) / ((rx + pad) ** 2) + ((pt.y - cy) ** 2) / ((ry + pad) ** 2);
+        const inOuter = normOuter <= 1;
+        if (rx <= pad || ry <= pad) {
+          return { inOuter, inInner: false };
+        }
+        const normInner =
+          ((pt.x - cx) ** 2) / ((rx - pad) ** 2) + ((pt.y - cy) ** 2) / ((ry - pad) ** 2);
+        return { inOuter, inInner: normInner < 1 };
+      };
+
+      const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const steps = Math.max(1, Math.min(28, Math.ceil(segLen / Math.max(3, pad * 0.5))));
+      let prevSample = testEllipsePoint(p1);
+      if (isFilled ? prevSample.inOuter : prevSample.inOuter && !prevSample.inInner) {
+        return true;
+      }
+
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const samplePt = { x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t };
+        const curr = testEllipsePoint(samplePt);
+        if (isFilled ? curr.inOuter : curr.inOuter && !curr.inInner) {
+          return true;
+        }
+        // Detect boundary crossing between samples (e.g., fast swipe across hollow ring)
+        if (!isFilled && prevSample.inInner !== curr.inInner) {
+          return true;
+        }
+        prevSample = curr;
+      }
+      return false;
+    }
+
+    case 'text':
+    case 'image': {
+      const b = getObjectBounds(obj);
+      const pad = eraserRadius;
+      const p1In =
+        p1.x >= b.x - pad &&
+        p1.x <= b.x + b.width + pad &&
+        p1.y >= b.y - pad &&
+        p1.y <= b.y + b.height + pad;
+      const p2In =
+        p2.x >= b.x - pad &&
+        p2.x <= b.x + b.width + pad &&
+        p2.y >= b.y - pad &&
+        p2.y <= b.y + b.height + pad;
+      if (p1In || p2In) return true;
+      return segmentIntersectsRectEdges(p1, p2, b.x, b.y, b.width, b.height, pad);
+    }
+  }
+}
+
+export function hasErasableObjectAtPoint(
+  objects: CanvasObject[],
+  point: Point,
+  eraserRadius: number
+): boolean {
+  for (let i = objects.length - 1; i >= 0; i--) {
+    if (segmentIntersectsObject(objects[i], point, point, eraserRadius)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Smoothly erases parts of strokes or removes objects touched by an eraser segment.
- * Returns { changed, nextObjects }.
+ * Erases objects touched by an eraser path segment.
+ * - 'object' mode (default): removes any intersected stroke or shape whole.
+ * - 'partial' mode: splits/erases freehand strokes smoothly along the path, removes touched shapes.
  */
 export function applyEraserSegment(
   objects: CanvasObject[],
   p1: Point,
   p2: Point,
-  eraserRadius: number
-): { changed: boolean; nextObjects: CanvasObject[] } {
+  eraserRadius: number,
+  mode: EraserMode = 'object'
+): { changed: boolean; nextObjects: CanvasObject[]; erasedObjects: CanvasObject[] } {
   let changed = false;
   const nextObjects: CanvasObject[] = [];
+  const erasedObjects: CanvasObject[] = [];
 
   for (const obj of objects) {
+    if (mode === 'object') {
+      if (segmentIntersectsObject(obj, p1, p2, eraserRadius)) {
+        changed = true;
+        erasedObjects.push(obj);
+      } else {
+        nextObjects.push(obj);
+      }
+      continue;
+    }
+
+    // Partial eraser mode: slice freehand strokes, remove whole shapes/text/images
     if (obj.type === 'stroke') {
       const b = getObjectBounds(obj);
       const segMinX = Math.min(p1.x, p2.x) - eraserRadius;
@@ -508,7 +806,7 @@ export function applyEraserSegment(
         continue;
       }
 
-      const hitDist = eraserRadius + obj.size * 0.45;
+      const hitDist = eraserRadius + getStrokeEffectiveHalfWidth(obj) * 0.9;
       const segments: StrokePoint[][] = [];
       let currentSeg: StrokePoint[] = [];
       let strokeTouched = false;
@@ -534,86 +832,26 @@ export function applyEraserSegment(
       } else {
         changed = true;
         segments.forEach((seg, idx) => {
-          // Keep meaningful remaining segments
           if (seg.length >= 2 || (obj.points.length === 1 && seg.length === 1)) {
-            nextObjects.push({
-              ...obj,
-              id: idx === 0 ? obj.id : generateId(),
-              points: seg,
-            });
+            nextObjects.push(
+              withStrokeBounds({
+                ...obj,
+                id: idx === 0 ? obj.id : generateId(),
+                points: seg,
+              })
+            );
           }
         });
       }
+    } else if (segmentIntersectsObject(obj, p1, p2, eraserRadius)) {
+      changed = true;
+      erasedObjects.push(obj);
     } else {
-      // Check contact with non-stroke objects (shapes, lines, text, images)
-      const hitAtP2 = hitTestObjectWithRadius(obj, p2, eraserRadius);
-      const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
-      const hitAtMid = hitTestObjectWithRadius(obj, mid, eraserRadius);
-      if (hitAtP2 || hitAtMid) {
-        changed = true;
-        // Object removed
-      } else {
-        nextObjects.push(obj);
-      }
+      nextObjects.push(obj);
     }
   }
 
-  return { changed, nextObjects };
-}
-
-function hitTestObjectWithRadius(obj: CanvasObject, point: Point, radius: number): boolean {
-  switch (obj.type) {
-    case 'line':
-      return (
-        distanceToSegment(point, { x: obj.x1, y: obj.y1 }, { x: obj.x2, y: obj.y2 }) <=
-        radius + obj.strokeWidth / 2
-      );
-    case 'rect': {
-      const b = getObjectBounds(obj);
-      const pad = radius + obj.strokeWidth / 2;
-      const inOuter =
-        point.x >= b.x - pad &&
-        point.x <= b.x + b.width + pad &&
-        point.y >= b.y - pad &&
-        point.y <= b.y + b.height + pad;
-      if (!inOuter) return false;
-      if (obj.fillColor && obj.fillColor !== 'transparent') return true;
-      const inInner =
-        point.x > b.x + pad &&
-        point.x < b.x + b.width - pad &&
-        point.y > b.y + pad &&
-        point.y < b.y + b.height - pad;
-      return !inInner;
-    }
-    case 'ellipse': {
-      const b = getObjectBounds(obj);
-      const cx = b.x + b.width / 2;
-      const cy = b.y + b.height / 2;
-      const rx = Math.max(1, b.width / 2);
-      const ry = Math.max(1, b.height / 2);
-      const pad = radius + obj.strokeWidth / 2;
-      const outer =
-        ((point.x - cx) ** 2) / ((rx + pad) ** 2) + ((point.y - cy) ** 2) / ((ry + pad) ** 2);
-      if (outer > 1) return false;
-      if (obj.fillColor && obj.fillColor !== 'transparent') return true;
-      if (rx <= pad || ry <= pad) return true;
-      const inner =
-        ((point.x - cx) ** 2) / ((rx - pad) ** 2) + ((point.y - cy) ** 2) / ((ry - pad) ** 2);
-      return inner >= 1;
-    }
-    case 'text':
-    case 'image': {
-      const b = getObjectBounds(obj);
-      return (
-        point.x >= b.x - radius &&
-        point.x <= b.x + b.width + radius &&
-        point.y >= b.y - radius &&
-        point.y <= b.y + b.height + radius
-      );
-    }
-    default:
-      return false;
-  }
+  return { changed, nextObjects, erasedObjects };
 }
 
 export function cloneObjectsWithOffset(

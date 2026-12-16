@@ -8,6 +8,10 @@ export type ToolType =
   | 'line'
   | 'text';
 
+export type BrushStyle = 'pen' | 'calligraphy' | 'highlighter' | 'pencil' | 'airbrush';
+
+export type EraserMode = 'object' | 'partial';
+
 export type ThemeMode = 'light' | 'dark';
 
 export type GridStyle = 'blank' | 'dots' | 'grid' | 'ruled';
@@ -45,6 +49,13 @@ export interface Camera {
   zoom: number;
 }
 
+export interface StrokeBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
 export interface BaseCanvasObject {
   id: string;
   opacity: number; // 0 to 1
@@ -58,6 +69,8 @@ export interface StrokeObject extends BaseCanvasObject {
   size: number; // 1 to 100
   flow: number; // 0.01 to 1
   pressureEnabled: boolean;
+  brushStyle?: BrushStyle; // defaults to 'pen' for backward compatibility
+  bounds?: StrokeBounds; // precomputed padded world-space AABB for O(1) culling & hit-testing
 }
 
 export interface RectObject extends BaseCanvasObject {
@@ -140,6 +153,7 @@ export interface SlideHistory {
 }
 
 export interface BrushSettings {
+  style: BrushStyle;
   size: number; // 1–100
   opacity: number; // 0–1
   flow: number; // 0.01–1
@@ -149,8 +163,21 @@ export interface BrushSettings {
   palmRejection: boolean;
 }
 
+export interface SavedBrushPreset {
+  id: string;
+  name: string;
+  brushStyle: BrushStyle;
+  size: number;
+  opacity: number;
+  flow: number;
+  color: string;
+  adaptiveColor: boolean;
+  pressureEnabled: boolean;
+}
+
 export interface EraserSettings {
   size: number; // 4–120
+  mode: EraserMode;
 }
 
 export interface ShapeSettings {
@@ -238,6 +265,22 @@ export const MAX_ZOOM = 4.0;
 export const TEXT_LINE_HEIGHT_RATIO = 1.35;
 export const TEXT_FONT_FAMILY =
   '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+
+export const BRUSH_STYLE_LABELS: Record<BrushStyle, string> = {
+  pen: 'Smooth Pen',
+  calligraphy: 'Calligraphy',
+  highlighter: 'Highlighter',
+  pencil: 'Pencil',
+  airbrush: 'Soft Airbrush',
+};
+
+export const BRUSH_STYLE_SHORT_LABELS: Record<BrushStyle, string> = {
+  pen: 'Pen',
+  calligraphy: 'Calligraphy',
+  highlighter: 'Highlighter',
+  pencil: 'Pencil',
+  airbrush: 'Airbrush',
+};
 
 export const DEFAULT_GRID_SETTINGS: GridSettings = {
   style: 'dots',

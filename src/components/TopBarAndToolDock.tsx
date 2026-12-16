@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   Circle,
   Download,
@@ -73,7 +73,7 @@ const TOOL_ITEMS: Array<{
   { id: 'text', label: 'Text', shortcut: 'T', icon: <Type className="w-4 h-4" /> },
 ];
 
-export const TopBarAndToolDock: React.FC<TopBarAndToolDockProps> = ({
+export const TopBarAndToolDock: React.FC<TopBarAndToolDockProps> = memo(({
   theme,
   activeTool,
   activeLeftPanel,
@@ -379,4 +379,4 @@ export const TopBarAndToolDock: React.FC<TopBarAndToolDockProps> = ({
       </div>
     </header>
   );
-};
+});

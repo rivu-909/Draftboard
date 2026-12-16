@@ -1,6 +1,7 @@
 import {
   DEFAULT_GRID_SETTINGS,
   ProjectTag,
+  SavedBrushPreset,
   ThemeMode,
   WhiteboardProject,
   WorkspaceProjectData,
@@ -24,6 +25,7 @@ const LS_FALLBACK_TAGS = 'draftboard_tags_fallback_v2';
 const LS_MIGRATED_KEY = 'draftboard_migrated_v2';
 const LS_FAVORITES_KEY = 'draftboard_favorite_colors_v1';
 const LS_DASHBOARD_THEME_KEY = 'draftboard_dashboard_theme_v1';
+const LS_SAVED_BRUSHES_KEY = 'draftboard_saved_brushes_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -405,3 +407,71 @@ export function saveDashboardTheme(theme: ThemeMode): void {
     // ignore
   }
 }
+
+// --- Saved Brush Presets (Global across projects, IndexedDB + localStorage mirror) ---
+
+function isValidBrushPreset(item: unknown): item is SavedBrushPreset {
+  if (!item || typeof item !== 'object') return false;
+  const p = item as Partial<SavedBrushPreset>;
+  return (
+    typeof p.id === 'string' &&
+    typeof p.name === 'string' &&
+    typeof p.brushStyle === 'string' &&
+    typeof p.size === 'number' &&
+    typeof p.opacity === 'number' &&
+    typeof p.flow === 'number' &&
+    typeof p.color === 'string' &&
+    typeof p.pressureEnabled === 'boolean'
+  );
+}
+
+export async function loadSavedBrushPresets(): Promise<SavedBrushPreset[] | null> {
+  try {
+    const db = await openDatabase();
+    const stored = await new Promise<unknown>((resolve, reject) => {
+      const tx = db.transaction(META_STORE, 'readonly');
+      const req = tx.objectStore(META_STORE).get('savedBrushes');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (Array.isArray(stored)) {
+      return stored.filter(isValidBrushPreset);
+    }
+  } catch {
+    // fall back to localStorage
+  }
+
+  try {
+    const raw = localStorage.getItem(LS_SAVED_BRUSHES_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(isValidBrushPreset);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function saveBrushPresets(presets: SavedBrushPreset[]): Promise<void> {
+  try {
+    localStorage.setItem(LS_SAVED_BRUSHES_KEY, JSON.stringify(presets));
+  } catch {
+    // ignore
+  }
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(META_STORE, 'readwrite');
+      tx.objectStore(META_STORE).put(presets, 'savedBrushes');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
